@@ -5,6 +5,7 @@ import io
 import json
 import pathlib
 import re
+import subprocess
 import sys
 import time
 import zoneinfo
@@ -215,8 +216,24 @@ def is_domestic_snapshot_fund(fund: Dict[str, Any]) -> bool:
     )
 
 
+_ORIGIN_NAV_CACHE_MEMO: Optional[Dict[str, Any]] = None
+
+
+def _load_origin_data_json(filename: str) -> Optional[Dict[str, Any]]:
+    """origin/data ブランチの JSON ファイルを読み取り専用で取得する。"""
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", str(ROOT_DIR), "show", f"origin/data:{filename}"],
+            stderr=subprocess.DEVNULL,
+        )
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+
+
 def load_or_fetch_nav_history(fund: Dict[str, Any]) -> Dict[str, int]:
-    """投信総合検索ライブラリーから全期間の基準価額履歴を取得（キャッシュ利用＋nav_cache補完）する。"""
+    """投信総合検索ライブラリーから全期間の基準価額履歴を取得（キャッシュ利用＋nav_cache/origin:data補完）する。"""
+    global _ORIGIN_NAV_CACHE_MEMO
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     fid = fund["id"]
     cpath = CACHE_DIR / f"nav_{fid}.json"
@@ -259,6 +276,16 @@ def load_or_fetch_nav_history(fund: Dict[str, Any]) -> Dict[str, int]:
                     hist[str(entry["navDate"])] = int(entry["nav"])
         except Exception:
             pass
+
+    if _ORIGIN_NAV_CACHE_MEMO is None:
+        _ORIGIN_NAV_CACHE_MEMO = _load_origin_data_json("nav_cache.json") or {}
+    o_entry = _ORIGIN_NAV_CACHE_MEMO.get(fid)
+    if isinstance(o_entry, dict):
+        for h_row in o_entry.get("history", []):
+            if isinstance(h_row, list) and len(h_row) >= 2:
+                hist[str(h_row[0])] = int(h_row[1])
+        if o_entry.get("navDate") and o_entry.get("nav") is not None:
+            hist[str(o_entry["navDate"])] = int(o_entry["nav"])
     return hist
 
 
@@ -305,6 +332,10 @@ def load_or_fetch_murc_ttm(dates: List[str]) -> Dict[str, float]:
                 ttm_map[str(k)] = float(v)
         except Exception:
             pass
+    origin_anc = _load_origin_data_json("market_anchor_cache.json")
+    if isinstance(origin_anc, dict):
+        for k, v in (origin_anc.get("murc_ttm") or {}).items():
+            ttm_map[str(k)] = float(v)
 
     missing = [d for d in sorted(set(dates)) if d not in ttm_map]
     updated = False
@@ -466,13 +497,17 @@ def parse_daily_series(chart: Dict[str, Any]) -> Tuple[List[Tuple[str, float]], 
     tz = resolve_tz(tz_name, gmtoffset)
     inst_type = str(meta.get("instrumentType") or "")
     sym = str(meta.get("symbol") or "")
-    is_us_future = (inst_type == "FUTURE" or sym in ("NQ=F", "GC=F") or sym.endswith(".CMX")) and tz_name in (
-        "America/New_York",
-        "America/Chicago",
-    )
+    is_us_future = (
+        inst_type == "FUTURE"
+        or sym in ("NQ=F", "GC=F")
+        or sym.endswith(".CMX")
+        or sym.endswith(".CME")
+    ) and tz_name in ("America/New_York", "America/Chicago")
     ts_list = chart.get("timestamp", [])
     cl_list = chart["indicators"]["quote"][0]["close"]
+    now_et_date = datetime.datetime.now(JST).astimezone(tz).strftime("%Y-%m-%d")
     dedup: Dict[str, float] = {}
+    is_mid_map: Dict[str, bool] = {}
     for t, c in zip(ts_list, cl_list):
         if c is None:
             continue
@@ -480,13 +515,19 @@ def parse_daily_series(chart: Dict[str, Any]) -> Tuple[List[Tuple[str, float]], 
         dt_loc = datetime.datetime.fromtimestamp(t_int, tz)
         d_str = dt_loc.strftime("%Y-%m-%d")
         if is_us_future:
-            # 米国先物の確定日足バーは 00:00 ET かつ米国市場営業日のみ（進行中Globexバーの上書き・日曜バー混入を防止）
-            if dt_loc.hour != 0 or dt_loc.minute != 0:
-                continue
             if not is_us_trading_day(dt_loc.date()):
                 continue
-            if d_str not in dedup:
+            is_mid = (dt_loc.hour == 0 and dt_loc.minute == 0)
+            if not is_mid:
+                # 過去日の確定短縮取引日バー（例: ブラックフライデー 09:30 ET）のみ許容
+                if d_str >= now_et_date or d_str in dedup:
+                    continue
                 dedup[d_str] = float(c)
+                is_mid_map[d_str] = False
+            else:
+                if (d_str not in dedup) or (not is_mid_map.get(d_str, False)):
+                    dedup[d_str] = float(c)
+                    is_mid_map[d_str] = True
         else:
             dedup[d_str] = float(c)
     sorted_bars = sorted(dedup.items())
@@ -553,7 +594,7 @@ def find_intraday_price_at_830(
     return find_hourly_price_at(h_bars, d1_8am, use_open=True)
 
 
-_SETTLE_15M_MEMO: Dict[Tuple[int, str], Tuple[Dict[str, float], Dict[str, float]]] = {}
+_SETTLE_15M_MEMO: Dict[Tuple[int, str], Tuple[Dict[str, float], Dict[str, float], Dict[str, float]]] = {}
 
 
 def simulate_us_futures_at_830(
@@ -566,10 +607,12 @@ def simulate_us_futures_at_830(
     h_bars: List[Tuple[int, float, float]],
     lock_settled: bool,
     align_base_date: Optional[str] = None,
+    weekday_globex_leak: bool = False,
 ) -> Tuple[float, str, float, str, float]:
     """D1 朝 08:30 JST 時点での get_us_futures_change の挙動を再現し (r_idx, base_date, base_val, cur_date, cur_val) を返す。
-    lock_settled=False: 週明け（日曜夜Globex）・米国祝日・朝8:30の新セッション現在値が混入していた改修前の挙動
-    lock_settled=True : D1 の基準価額に反映される最終米国セッション (target_us_date) の清算値で固定する改修後の挙動
+    lock_settled=False: 週明け・米国祝日・朝8:30の新セッション現在値が混入していた第5版以前の挙動
+    weekday_globex_leak=True: 第8版の挙動（月曜朝は第5版で遮断済みだが、火〜金朝8:30に当日00:00 ET日足へ新Globex値が上書き混入）
+    lock_settled=True (weekday_globex_leak=False): 第9版の挙動（当日未確定の間は清算時刻15分足で固定、確定後は公式清算値）
     """
     tz_et = resolve_tz("America/New_York")
     daily_map = dict(daily_bars)
@@ -580,10 +623,11 @@ def simulate_us_futures_at_830(
     settle_hhmm = settle_bar_start_dt.strftime("%H:%M")
     memo_key = (id(m15_bars), settle_hhmm)
     if memo_key in _SETTLE_15M_MEMO:
-        settle_15m_map, globex_1645_map = _SETTLE_15M_MEMO[memo_key]
+        settle_15m_map, globex_1645_map, latest_cash_15m_map = _SETTLE_15M_MEMO[memo_key]
     else:
         settle_15m_map = {}
         globex_1645_map = {}
+        latest_cash_15m_map = {}
         for t, _, c in m15_bars:
             dt_et = datetime.datetime.fromtimestamp(int(t), tz_et)
             if not is_us_trading_day(dt_et.date()):
@@ -592,9 +636,11 @@ def simulate_us_futures_at_830(
             hm_et = dt_et.strftime("%H:%M")
             if hm_et == settle_hhmm:
                 settle_15m_map[d_et] = float(c)
-            elif hm_et == "16:45":
+            if "09:30" <= hm_et <= settle_hhmm:
+                latest_cash_15m_map[d_et] = float(c)
+            if hm_et == "16:45":
                 globex_1645_map[d_et] = float(c)
-        _SETTLE_15M_MEMO[memo_key] = (settle_15m_map, globex_1645_map)
+        _SETTLE_15M_MEMO[memo_key] = (settle_15m_map, globex_1645_map, latest_cash_15m_map)
 
     def resolve_settled_close(d_et: str, d_close: float) -> float:
         g1645 = globex_1645_map.get(d_et)
@@ -604,15 +650,22 @@ def simulate_us_futures_at_830(
                 return s15
         return d_close
 
-    def get_settled_price(d_et: str) -> Optional[float]:
+    def get_settled_price(d_et: str, prefer_15m: bool = False) -> Optional[float]:
+        if prefer_15m:
+            if d_et in settle_15m_map:
+                return settle_15m_map[d_et]
+            if d_et in latest_cash_15m_map:
+                return latest_cash_15m_map[d_et]
         if d_et in daily_map:
             return resolve_settled_close(d_et, daily_map[d_et])
         if d_et in settle_15m_map:
             return settle_15m_map[d_et]
+        if d_et in latest_cash_15m_map:
+            return latest_cash_15m_map[d_et]
         return None
 
     expected_base = align_base_date if align_base_date else last_us_trading_day_before(d0_str)
-    b_settled = get_settled_price(expected_base)
+    b_settled = get_settled_price(expected_base, prefer_15m=False)
     before_d0 = [(d, c) for d, c in daily_bars if d < d0_str]
     if b_settled is not None:
         base_date = expected_base
@@ -624,11 +677,27 @@ def simulate_us_futures_at_830(
         return 0.0, d0_str, 0.0, d0_str, 0.0
 
     target_us_date = last_us_trading_day_before(d1_str)
+    d1_830_jst = datetime.datetime.strptime(d1_str, "%Y-%m-%d").replace(hour=8, minute=30, tzinfo=JST)
+    live_et_date = d1_830_jst.astimezone(tz_et).strftime("%Y-%m-%d")
+
+    if weekday_globex_leak:
+        # 第8版（修正前）: 月曜朝等は target_us_date < live_et_date のため確定清算値になるが、
+        # 平日朝（火〜金、target_us_date == live_et_date）は当日 00:00 ET 日足が新 Globex 現在値で上書きされていた
+        if target_us_date <= base_date or base_val <= 0:
+            return 0.0, base_date, base_val, base_date, base_val
+        if target_us_date == live_et_date:
+            live_830 = find_intraday_price_at_830(m15_bars, h_bars, d1_str)
+            if live_830 is not None:
+                return (live_830 - base_val) / base_val, base_date, base_val, target_us_date, live_830
+        c_settled = get_settled_price(target_us_date, prefer_15m=False)
+        cur_val = c_settled if c_settled is not None else base_val
+        return (cur_val - base_val) / base_val, base_date, base_val, target_us_date, cur_val
 
     if lock_settled:
         if target_us_date <= base_date or base_val <= 0:
             return 0.0, base_date, base_val, base_date, base_val
-        c_settled = get_settled_price(target_us_date)
+        # 第9版（修正後）: 当日 (target_us_date >= live_et_date) は 15分足清算時刻値で固定
+        c_settled = get_settled_price(target_us_date, prefer_15m=(target_us_date >= live_et_date))
         if c_settled is not None:
             cur_date = target_us_date
             cur_val = c_settled
@@ -641,18 +710,14 @@ def simulate_us_futures_at_830(
                 return 0.0, base_date, base_val, base_date, base_val
         return (cur_val - base_val) / base_val, base_date, base_val, cur_date, cur_val
 
-    # lock_settled=False（改修前）:
-    # D1 朝 08:30 JST (= 前日 18:30/19:30 ET) 時点では Yahoo 1d チャート末尾に新 Globex セッションのライブバーが
-    # 現地日付 (D1 - 1日 < D1) で付与され、daily_map[D1 - 1日] を新セッション現在値で生成・上書きしていた
+    # lock_settled=False（第5版以前）:
     live_830 = find_intraday_price_at_830(m15_bars, h_bars, d1_str)
-    d1_830_jst = datetime.datetime.strptime(d1_str, "%Y-%m-%d").replace(hour=8, minute=30, tzinfo=JST)
-    live_et_date = d1_830_jst.astimezone(tz_et).strftime("%Y-%m-%d")
     if live_830 is not None and live_et_date > base_date and base_val > 0:
         return (live_830 - base_val) / base_val, base_date, base_val, live_et_date, live_830
 
     if target_us_date <= base_date or base_val <= 0:
         return 0.0, base_date, base_val, base_date, base_val
-    c_settled = get_settled_price(target_us_date)
+    c_settled = get_settled_price(target_us_date, prefer_15m=False)
     cur_val = c_settled if c_settled is not None else base_val
     return (cur_val - base_val) / base_val, base_date, base_val, target_us_date, cur_val
 
@@ -1019,7 +1084,7 @@ def main() -> None:
     all_d0_dates = sorted({d0 for d0, _ in seed_day_pairs} | {d1 for _, d1 in seed_day_pairs})
 
     # 2. 市場データの取得
-    yahoo_symbols = {"JPY=X", "NIY=F", "^N225", "1306.T", "1540.T", "^GSPC", "^NDX", "NQ=F", "ACWI", "TOK", "SCHD", "VTI", "IGLN.L", "GC=F", "GCZ26.CMX"}
+    yahoo_symbols = {"JPY=X", "NIY=F", "^N225", "1306.T", "1540.T", "^GSPC", "^NDX", "NQ=F", "NQZ26.CME", "ACWI", "TOK", "SCHD", "VTI", "IGLN.L", "GC=F", "GCZ26.CMX"}
     solactive_isins = set()
     for _, _, f in all_funds:
         sym_val = str(f.get("symbol") or "")
@@ -1033,19 +1098,20 @@ def main() -> None:
             yahoo_symbols.add(f["goldEtfSymbol"])
 
     div_syms = {"SCHD", "VTI", "VOO", "QQQ", "VT", "ACWI", "TOK", "GLD", "IAU", "GLDM"}
+    min_daily_ts = int(datetime.datetime.strptime(day_pairs[-1][0], "%Y-%m-%d").replace(hour=0, minute=0, tzinfo=JST).timestamp())
     daily_series: Dict[str, Tuple[List[Tuple[str, float]], Dict[str, float]]] = {}
     for sym in sorted(yahoo_symbols):
-        ch = load_or_fetch_yahoo(sym, range_str="6mo", interval="1d", events=(sym in div_syms))
+        ch = load_or_fetch_yahoo(sym, range_str="6mo", interval="1d", events=(sym in div_syms), min_last_ts=min_daily_ts)
         daily_series[sym] = parse_daily_series(ch)
 
     hourly_series: Dict[str, List[Tuple[int, float, float]]] = {}
     min_intraday_ts = int(datetime.datetime.strptime(day_pairs[-1][1], "%Y-%m-%d").replace(hour=8, minute=30, tzinfo=JST).timestamp())
-    for sym in ["JPY=X", "NIY=F", "NQ=F", "GC=F", "GCZ26.CMX", "^N225", "1306.T", "1540.T"]:
+    for sym in ["JPY=X", "NIY=F", "NQ=F", "NQZ26.CME", "GC=F", "GCZ26.CMX", "^N225", "1306.T", "1540.T"]:
         ch_h = load_or_fetch_yahoo(sym, range_str="6mo", interval="1h", events=False, min_last_ts=min_intraday_ts)
         hourly_series[sym] = parse_hourly_bars(ch_h)
 
     m15_series: Dict[str, List[Tuple[int, float, float]]] = {}
-    for sym in ["^N225", "NIY=F", "1306.T", "1540.T", "NQ=F", "GC=F", "GCZ26.CMX"]:
+    for sym in ["^N225", "NIY=F", "1306.T", "1540.T", "NQ=F", "NQZ26.CME", "GC=F", "GCZ26.CMX"]:
         ch_15 = load_or_fetch_yahoo(sym, range_str="60d", interval="15m", events=False, min_last_ts=min_intraday_ts)
         m15_series[sym] = parse_hourly_bars(ch_15)
 
@@ -1582,6 +1648,174 @@ def main() -> None:
             f"**{t_mb:.4f}pt** | **{t_ma:.4f}pt** | **{t_ma - t_mb:+.4f}pt** | "
             f"**{t_mb22:.4f}pt** | **{t_sb:+.4f}pt** | **{t_sa:+.4f}pt** |"
         )
+
+    # 8. レバレッジ NASDAQ100 3本 直近60営業日 朝 8:30 記録 修正前後比較（夏時間／冬時間別）
+    lev_ndx_ids = ["ifree-lev-ndx", "auam-lev-ndx", "auam-triple-ndx"]
+    nq_bef_daily = daily_series["NQ=F"][0]
+    nq_bef_m15 = m15_series.get("NQ=F", [])
+    nq_bef_1h = hourly_series.get("NQ=F", [])
+    nq_aft_sym = "NQZ26.CME" if "NQZ26.CME" in daily_series else "NQ=F"
+    nq_aft_daily = daily_series[nq_aft_sym][0]
+    nq_aft_m15 = m15_series.get(nq_aft_sym, []) or nq_bef_m15
+    nq_aft_1h = hourly_series.get(nq_aft_sym, []) or nq_bef_1h
+    jpy_h_bars = hourly_series.get("JPY=X", [])
+    jpy_d_bars, _ = daily_series["JPY=X"]
+
+    def calc_fx_830(d0_s: str, d1_s: str) -> float:
+        d1_8 = datetime.datetime.strptime(d1_s, "%Y-%m-%d").replace(hour=8, minute=0, tzinfo=JST)
+        d0_9 = datetime.datetime.strptime(d0_s, "%Y-%m-%d").replace(hour=9, minute=0, tzinfo=JST)
+        fx_c = find_hourly_price_at(jpy_h_bars, d1_8, use_open=True)
+        if fx_c is None:
+            b1 = [c for d, c in jpy_d_bars if d <= d1_s]
+            fx_c = b1[-1] if b1 else 150.0
+        fx_b = ttm_map.get(d0_s)
+        if fx_b is not None:
+            fx_c = fx_c + YAHOO_FX_BID_TO_MID_SPREAD
+        else:
+            fx_b = find_hourly_price_at(jpy_h_bars, d0_9, use_open=False)
+            if fx_b is None:
+                b0 = [c for d, c in jpy_d_bars if d <= d0_s]
+                fx_b = b0[-1] if b0 else fx_c
+        return (fx_c - fx_b) / fx_b if fx_b else 0.0
+
+    # 夏時間期間: 2026-11-01 以前 (2026年米国冬時間開始は 11/1 02:00) / 冬時間期間: 2026-11-02 以降
+    dst_pairs = [(d0, d1) for d0, d1 in day_pairs if d1 <= "2026-11-01"]
+    std_pairs = [(d0, d1) for d0, d1 in day_pairs if d1 >= "2026-11-02"]
+
+    print(
+        f"\n=== レバレッジ NASDAQ100 3本 直近{len(day_pairs)}営業日 朝 8:30 記録 MAE比較（第8版[修正前] vs 第9版[修正後]：夏時間／冬時間別） ==="
+    )
+    print(f"  夏時間期間: {dst_pairs[0][1] if dst_pairs else '-'} 〜 {dst_pairs[-1][1] if dst_pairs else '-'} ({len(dst_pairs)}営業日)")
+    print(f"  冬時間期間: {std_pairs[0][1] if std_pairs else '-'} 〜 {std_pairs[-1][1] if std_pairs else '-'} ({len(std_pairs)}営業日)")
+    print(f"  修正後使用限月: {nq_aft_sym}（当日未確定時は 15:45 ET 足固定）")
+    print(
+        "| 期間 | ファンド | 日数 | 修正前 MAE | 修正後 MAE | 改善幅 | 修正前 MAE/倍率 | 修正後 MAE/倍率 | 修正前 最大誤差 | 修正後 最大誤差 |"
+    )
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+
+    for period_label, p_list in [("夏時間 (〜11/01)", dst_pairs), ("冬時間 (11/02〜)", std_pairs), ("全60営業日", day_pairs)]:
+        if not p_list:
+            continue
+        p_bef_all: List[float] = []
+        p_aft_all: List[float] = []
+        p_bef_div_all: List[float] = []
+        p_aft_div_all: List[float] = []
+        for fid in lev_ndx_ids:
+            if fid not in fund_by_id:
+                continue
+            _, f = fund_by_id[fid]
+            lev_f = float(f.get("leverage", 2))
+            h = nav_histories[fid]
+            b_errs: List[float] = []
+            a_errs: List[float] = []
+            for d0, d1 in p_list:
+                if d0 not in h or d1 not in h:
+                    continue
+                nav0, act = h[d0], h[d1]
+                r_fx_d = calc_fx_830(d0, d1)
+                r_nq_b, _, _, _, _ = simulate_us_futures_at_830(
+                    d0, d1, 16, 0, nq_bef_daily, nq_bef_m15, nq_bef_1h,
+                    lock_settled=True, weekday_globex_leak=True,
+                )
+                r_nq_a, _, _, _, _ = simulate_us_futures_at_830(
+                    d0, d1, 16, 0, nq_aft_daily, nq_aft_m15, nq_aft_1h,
+                    lock_settled=True, weekday_globex_leak=False,
+                )
+                if f["model"] == "leveraged_hedged":
+                    r_tot_b = lev_f * r_nq_b
+                    r_tot_a = lev_f * r_nq_a
+                else:
+                    r_tot_b = lev_f * r_nq_b + r_fx_d
+                    r_tot_a = lev_f * r_nq_a + r_fx_d
+                fc_b = int(round(nav0 * (1.0 + r_tot_b)))
+                fc_a = int(round(nav0 * (1.0 + r_tot_a)))
+                eb = abs((fc_b - act) / nav0 * 100.0)
+                ea = abs((fc_a - act) / nav0 * 100.0)
+                b_errs.append(eb)
+                a_errs.append(ea)
+                p_bef_all.append(eb)
+                p_aft_all.append(ea)
+                p_bef_div_all.append(eb / lev_f)
+                p_aft_div_all.append(ea / lev_f)
+            if b_errs:
+                mb = sum(b_errs) / len(b_errs)
+                ma = sum(a_errs) / len(a_errs)
+                print(
+                    f"| {period_label} | {f['name']} | {len(b_errs)} | "
+                    f"{mb:.4f}pt | **{ma:.4f}pt** | {ma - mb:+.4f}pt | "
+                    f"{mb / lev_f:.4f}% | **{ma / lev_f:.4f}%** | "
+                    f"{max(b_errs):.2f}pt | {max(a_errs):.2f}pt |"
+                )
+        if p_bef_all:
+            mb_p = sum(p_bef_all) / len(p_bef_all)
+            ma_p = sum(p_aft_all) / len(p_aft_all)
+            mb_d = sum(p_bef_div_all) / len(p_bef_div_all)
+            ma_d = sum(p_aft_div_all) / len(p_aft_div_all)
+            print(
+                f"| **{period_label} 3本平均** | ― | {len(p_bef_all)} | "
+                f"**{mb_p:.4f}pt** | **{ma_p:.4f}pt** | **{ma_p - mb_p:+.4f}pt** | "
+                f"**{mb_d:.4f}%** | **{ma_d:.4f}%** | {max(p_bef_all):.2f}pt | {max(p_aft_all):.2f}pt |"
+            )
+
+    # 9. 指示書 1 章の 6 日（live 記録 vs 修正後ロジック再現）比較表
+    origin_flog = _load_origin_data_json("forecast_log.json")
+    if origin_flog is None and FORECAST_LOG_PATH.exists():
+        try:
+            origin_flog = json.loads(FORECAST_LOG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            origin_flog = None
+
+    if isinstance(origin_flog, dict):
+        six_days = ["2026-11-06", "2026-11-11", "2026-11-12", "2026-11-13", "2026-11-18", "2026-11-19"]
+        ndx_daily_bars, _ = daily_series["^NDX"]
+        print("\n=== 指示書 1 章の 6 日間 修正後ロジック再現検証（live 記録 vs 修正後再現 vs 実際） ===")
+        print(
+            "| 日付 | ファンド | 実際 (%) | 修正前 live (%) | 修正後再現 (%) | 修正前誤差 (誤差/倍率) | 修正後誤差 (誤差/倍率) |"
+        )
+        print("|---|---|---:|---:|---:|---:|---:|")
+        for d1_6 in six_days:
+            bucket6 = (origin_flog.get("entries") or {}).get(d1_6) or {}
+            if not bucket6:
+                continue
+            # 当日の live 為替変化率を emaxis-ndx 記録から逆算（同時刻の同一為替条件で公平比較）
+            em_rec = bucket6.get("emaxis-ndx", {})
+            d0_6 = str(em_rec.get("baseDate") or "")
+            if not d0_6:
+                continue
+            r_ndx_6, _, _, _, _ = get_series_change_between(ndx_daily_bars, {}, d0_6, d1_6, adjust_div=False)
+            if em_rec.get("baseNav") and em_rec.get("forecastNav"):
+                r_tot_em = (float(em_rec["forecastNav"]) / float(em_rec["baseNav"])) - 1.0
+                r_fx_live = (1.0 + r_tot_em) / (1.0 + r_ndx_6) - 1.0
+            else:
+                r_fx_live = calc_fx_830(d0_6, d1_6)
+
+            r_nq_fixed, b_d6, b_v6, c_d6, c_v6 = simulate_us_futures_at_830(
+                d0_6, d1_6, 16, 0, nq_aft_daily, nq_aft_m15, nq_aft_1h,
+                lock_settled=True, weekday_globex_leak=False,
+            )
+            for fid in lev_ndx_ids:
+                rec6 = bucket6.get(fid)
+                if not rec6 or fid not in fund_by_id:
+                    continue
+                _, f = fund_by_id[fid]
+                lev_f = float(f.get("leverage", 2))
+                b_nav = int(rec6["baseNav"])
+                bef_nav = int(rec6["forecastNav"])
+                act_nav = int(rec6["actualNav"])
+                act_chg = (act_nav - b_nav) / b_nav * 100.0
+                bef_chg = (bef_nav - b_nav) / b_nav * 100.0
+                bef_err = (bef_nav - act_nav) / b_nav * 100.0
+                if f["model"] == "leveraged_hedged":
+                    r_tot_aft = lev_f * r_nq_fixed
+                else:
+                    r_tot_aft = lev_f * r_nq_fixed + r_fx_live
+                aft_nav = int(round(b_nav * (1.0 + r_tot_aft)))
+                aft_chg = (aft_nav - b_nav) / b_nav * 100.0
+                aft_err = (aft_nav - act_nav) / b_nav * 100.0
+                print(
+                    f"| {d1_6} | {f['name']} | {act_chg:+.2f}% | {bef_chg:+.2f}% | **{aft_chg:+.2f}%** | "
+                    f"{bef_err:+.2f}pt ({abs(bef_err)/lev_f:.2f}%) | **{aft_err:+.2f}pt ({abs(aft_err)/lev_f:.2f}%)** |"
+                )
 
     if args.seed_log != "none":
         seed_records: Dict[str, Dict[str, Dict[str, Any]]] = {}
