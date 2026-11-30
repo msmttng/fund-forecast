@@ -1180,16 +1180,27 @@
         var parts = [];
 
         if (idx) {
-          var idxOrigin = (!fut && idx.baseSource)
-            ? (idx.baseSource === "settlement" ? "（起点:清算値）" : (idx.baseSource === "15:30" ? "（起点:15:30）" : ""))
+          var contractTag = (!fut && idx.contract && idx.contract !== idx.symbol)
+            ? ("[" + idx.contract + "]")
             : "";
+          var idxOrigin = "";
+          if (!fut && idx.baseSource) {
+            if (idx.baseSource === "settlement") idxOrigin = "（起点:清算値）";
+            else if (idx.baseSource === "15:30") idxOrigin = "（起点:15:30）";
+            else if (idx.baseSource === "settle_15m") idxOrigin = "（起点:清算時刻足）";
+            else if (idx.baseSource === "early_close_15m") idxOrigin = "（起点:短縮終値足）";
+          }
           var curOrigin = "";
           if (!fut && idx.curSource) {
-            if (idx.curSource === "settlement") curOrigin = "［精算値確定］";
+            if (idx.curSource === "settlement") curOrigin = "［清算値確定］";
+            else if (idx.curSource === "settle_15m") curOrigin = "［清算時刻足固定］";
+            else if (idx.curSource === "early_close_15m") curOrigin = "［短縮終値固定］";
+            else if (idx.curSource === "base_settlement") curOrigin = "［前日清算値維持］";
+            else if (idx.curSource === "live") curOrigin = "［取引中］";
             else if (idx.curSource === "ose_1530") curOrigin = "［15:30値代用］";
             else if (idx.curSource === "day_close") curOrigin = "［日中終値代用］";
           }
-          var symText = idx.symbol + idxOrigin + " " + formatPrice(idx.base) + " → " + formatPrice(idx.cur) + curOrigin + "（" + formatSignedPct(idx.change) + "）";
+          var symText = idx.symbol + contractTag + idxOrigin + " " + formatPrice(idx.base) + " → " + formatPrice(idx.cur) + curOrigin + "（" + formatSignedPct(idx.change) + "）";
           if (idx.dividendAdjusted) {
             symText += "［分配落ち+" + idx.dividendAdjusted + "調整済］";
           }
@@ -1208,7 +1219,12 @@
         }
 
         if (gold) {
-          parts.push("金先物 " + gold.symbol + " " + formatPrice(gold.base) + " → " + formatPrice(gold.cur) + "（" + formatSignedPct(gold.change) + "）");
+          var goldContractTag = (gold.contract && gold.contract !== gold.symbol) ? ("[" + gold.contract + "]") : "";
+          var goldCurOrigin = "";
+          if (gold.curSource === "settlement") goldCurOrigin = "［清算値確定］";
+          else if (gold.curSource === "settle_15m") goldCurOrigin = "［清算時刻足固定］";
+          else if (gold.curSource === "early_close_15m") goldCurOrigin = "［短縮終値固定］";
+          parts.push("金先物 " + gold.symbol + goldContractTag + " " + formatPrice(gold.base) + " → " + formatPrice(gold.cur) + goldCurOrigin + "（" + formatSignedPct(gold.change) + "）");
         }
 
         if (fx) {

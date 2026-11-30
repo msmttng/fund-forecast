@@ -1052,17 +1052,70 @@ def resolve_active_comex_gold_symbol(anchor_cache: Dict[str, Any], now_jst: date
     return best_sym
 
 
+def resolve_active_cme_nq_symbol(anchor_cache: Dict[str, Any], now_jst: datetime.datetime) -> str:
+    """CME E-mini NASDAQ-100 先物の出来高最大の四半期中心限月（例: NQZ26.CME）を解決し、異限月混入を防ぐ。"""
+    nq_cache = anchor_cache.get("active_nq", {})
+    if isinstance(nq_cache, dict) and nq_cache.get("symbol") and nq_cache.get("checkedAt"):
+        try:
+            checked_dt = datetime.datetime.fromisoformat(nq_cache["checkedAt"])
+            if (now_jst - checked_dt).total_seconds() < 3600 * 12:
+                return str(nq_cache["symbol"])
+        except Exception:
+            pass
+
+    # CME E-mini NASDAQ-100 の四半期限月コード: 3月=H, 6月=M, 9月=U, 12月=Z
+    quarter_months = [(3, "H"), (6, "M"), (9, "U"), (12, "Z")]
+    candidates: List[str] = []
+    yr = now_jst.year
+    mo = now_jst.month
+    for offset_yr in (0, 1):
+        for m_num, m_code in quarter_months:
+            y_val = yr + offset_yr
+            if y_val == yr and m_num < mo:
+                continue
+            candidates.append(f"NQ{m_code}{str(y_val)[-2:]}.CME")
+            if len(candidates) >= 2:
+                break
+        if len(candidates) >= 2:
+            break
+
+    best_sym = "NQ=F"
+    best_vol = -1.0
+    for cand in candidates:
+        try:
+            ch = fetch_yahoo_chart(cand, range_str="10d", interval="1d", events=False)
+            vol = float(ch.get("meta", {}).get("regularMarketVolume") or 0.0)
+            if vol > best_vol:
+                best_vol = vol
+                best_sym = cand
+        except Exception:
+            continue
+
+    anchor_cache["active_nq"] = {
+        "symbol": best_sym,
+        "checkedAt": now_jst.isoformat(timespec="seconds"),
+    }
+    return best_sym
+
+
 # ============================================================================
 # Yahoo Finance 市場データ一括取得
 # ============================================================================
 
-def build_market_cache(symbols: List[str], active_gold_sym: str) -> Dict[str, Dict[str, Any]]:
+def build_market_cache(
+    symbols: List[str],
+    active_gold_sym: str,
+    active_nq_sym: str = "NQ=F",
+) -> Dict[str, Dict[str, Any]]:
     """必要な全シンボルの日足・15分足データを一括取得する。"""
     cache: Dict[str, Dict[str, Any]] = {}
-    intraday_symbols = {"JPY=X", "NIY=F", "^N225", "1306.T", "1540.T", "NQ=F", "GC=F", active_gold_sym}
+    intraday_symbols = {
+        "JPY=X", "NIY=F", "^N225", "1306.T", "1540.T",
+        "NQ=F", active_nq_sym, "GC=F", active_gold_sym,
+    }
     div_symbols = {"SCHD", "VTI", "VOO", "QQQ", "VT", "ACWI", "TOK", "GLD", "IAU", "GLDM"}
 
-    all_syms = set(symbols) | {active_gold_sym}
+    all_syms = set(symbols) | {active_gold_sym, active_nq_sym}
     for sym in sorted(all_syms):
         if not sym or sym.startswith("MSCI:") or sym.startswith("SOLACTIVE:") or sym == "TOPIX":
             continue
@@ -1242,8 +1295,15 @@ def get_us_futures_change(
     align_base_date: Optional[str] = None,
     display_symbol: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """米国先物（NQ=F: 16:00 ET 清算、金先物: 13:30 ET 清算）の清算値基準変化率を計算する。"""
-    actual_sym = symbol if symbol in market_cache else "GC=F"
+    """米国先物（NQ=F / NQZ26.CME: 16:00 ET 清算、金先物: 13:30 ET 清算）の清算値基準変化率を計算する。"""
+    if symbol in market_cache:
+        actual_sym = symbol
+    elif display_symbol and display_symbol in market_cache:
+        actual_sym = display_symbol
+    elif symbol.startswith("NQ"):
+        actual_sym = "NQ=F"
+    else:
+        actual_sym = "GC=F"
     entry = market_cache[actual_sym]
     daily = entry["daily"]
     meta = daily["meta"]
@@ -1253,31 +1313,47 @@ def get_us_futures_change(
     reg_price = float(meta["regularMarketPrice"])
     reg_time = int(meta.get("regularMarketTime", int(now_jst.timestamp())))
     as_of_iso = datetime.datetime.fromtimestamp(reg_time, JST).isoformat()
+    now_et = now_jst.astimezone(tz_et)
+    now_et_date_str = now_et.strftime("%Y-%m-%d")
+    reg_dt_et = datetime.datetime.fromtimestamp(reg_time, tz_et)
 
     # 日足マップ (local_date -> close)
-    # Yahoo 1d チャート末尾には現在進行中の Globex バー (時刻 != 00:00 ET または日曜・米国祝日) が付与されるため、
-    # 00:00 ET の確定日足バー（かつ米国市場通常営業日）のみを格納し、新セッション価格での上書き・混入を防ぐ
+    # - 00:00 ET バーを最優先で格納する。
+    # - 短縮取引日（例: ブラックフライデー 09:30 ET バー）も過去確定営業日 (date < now_et.date()) であれば取り込む。
+    # - 当日以降の進行中ライブバー (date >= now_et.date() かつ hour != 0) および日曜・米国祝日は除外する。
     daily_map: Dict[str, float] = {}
+    daily_is_midnight: Dict[str, bool] = {}
     for t, c in zip(daily.get("timestamp", []), daily["indicators"]["quote"][0]["close"]):
         if c is None:
             continue
         t_int = int(t)
         dt_bar_et = datetime.datetime.fromtimestamp(t_int, tz_et)
-        if dt_bar_et.hour != 0 or dt_bar_et.minute != 0:
-            continue
         if not is_us_trading_day(dt_bar_et.date()):
             continue
+        is_midnight = (dt_bar_et.hour == 0 and dt_bar_et.minute == 0)
         d_et_str = dt_bar_et.strftime("%Y-%m-%d")
-        if d_et_str not in daily_map:
+        if not is_midnight:
+            # 過去日の確定短縮取引日バーのみ許容（当日・未来のライブバーは除外）
+            if d_et_str >= now_et_date_str:
+                continue
+            if d_et_str in daily_map:
+                continue
             daily_map[d_et_str] = float(c)
+            daily_is_midnight[d_et_str] = False
+        else:
+            if (d_et_str not in daily_map) or (not daily_is_midnight.get(d_et_str, False)):
+                daily_map[d_et_str] = float(c)
+                daily_is_midnight[d_et_str] = True
     sorted_daily = sorted(daily_map.items())
 
-    # 15分足から各米国営業日の清算時刻終了足（15:45 ET または 13:15 ET）と Globex 引け足（16:45 ET）を抽出
+    # 15分足から各米国営業日の清算時刻終了足（15:45 ET または 13:15 ET）、
+    # 短縮取引日用の当日最終立会足（09:30〜settle_hhmm の最終足）、Globex 引け足（16:45 ET）を抽出
     settle_bar_start_dt = (
         datetime.datetime(2000, 1, 1, settle_hour_et, settle_min_et) - datetime.timedelta(minutes=15)
     )
     settle_hhmm = settle_bar_start_dt.strftime("%H:%M")
     settle_15m_map: Dict[str, Tuple[float, int]] = {}
+    latest_cash_15m_map: Dict[str, Tuple[float, int, str]] = {}
     globex_1645_map: Dict[str, float] = {}
 
     m15 = entry.get("m15")
@@ -1285,64 +1361,93 @@ def get_us_futures_change(
         for t, c in zip(m15["timestamp"], m15["indicators"]["quote"][0]["close"]):
             if c is None:
                 continue
-            dt_et = datetime.datetime.fromtimestamp(int(t), tz_et)
+            t_int = int(t)
+            dt_et = datetime.datetime.fromtimestamp(t_int, tz_et)
             if not is_us_trading_day(dt_et.date()):
                 continue
             d_et = dt_et.strftime("%Y-%m-%d")
             hm_et = dt_et.strftime("%H:%M")
             if hm_et == settle_hhmm:
-                settle_15m_map[d_et] = (float(c), int(t) + 900)
-            elif hm_et == "16:45":
+                settle_15m_map[d_et] = (float(c), t_int + 900)
+            if "09:30" <= hm_et <= settle_hhmm:
+                prev_lc = latest_cash_15m_map.get(d_et)
+                if prev_lc is None or t_int >= prev_lc[1] - 900:
+                    latest_cash_15m_map[d_et] = (float(c), t_int + 900, hm_et)
+            if hm_et == "16:45":
                 globex_1645_map[d_et] = float(c)
 
-    def resolve_settled_close(d_et: str, d_close: float) -> float:
-        """日足 close がまだ 17:00 ET 引け値（未確定）の場合のみ清算時刻15分足で補完し、確定済みなら日足清算値を返す。"""
+    def resolve_settled_close(d_et: str, d_close: float) -> Tuple[float, str]:
+        """日足 close が未確定（17:00 ET 引け値または進行中の新 Globex 現在値と一致）の場合は清算時刻 15 分足で補完する。"""
         g1645 = globex_1645_map.get(d_et)
         s15 = settle_15m_map.get(d_et)
-        if g1645 is not None and s15 is not None:
-            if abs(d_close - g1645) <= 1e-2 and abs(d_close - s15[0]) > 1e-2:
-                return s15[0]
-        return d_close
+        if s15 is not None:
+            is_unsettled_1645 = (g1645 is not None and abs(d_close - g1645) <= 1e-2 and abs(d_close - s15[0]) > 1e-2)
+            is_live_overwritten = (abs(d_close - reg_price) <= 1e-2 and abs(d_close - s15[0]) > 1e-2)
+            if is_unsettled_1645 or is_live_overwritten:
+                return s15[0], "settle_15m"
+        return d_close, "settlement"
 
-    def get_settled_price_for_date(d_et: str) -> Tuple[Optional[float], Optional[str]]:
-        """指定した米国取引日 d_et の確定清算値（または清算時刻15分足終値）と asOf (ISO文字列) を返す。"""
+    def get_settled_price_for_date(d_et: str) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+        """指定した米国取引日 d_et の確定清算値（当日未確定の間は清算時刻 15 分足）と (asOf, source) を返す。"""
         d_cutoff_et = datetime.datetime.strptime(d_et, "%Y-%m-%d").replace(
             hour=settle_hour_et, minute=settle_min_et, second=0, tzinfo=tz_et
         )
+        # 米国現地日で当日 (d_et >= now_et_date_str) の間は、18:00 ET 開始の新 Globex セッションの現在値が
+        # Yahoo 1d の当日 00:00 ET バー close をリアルタイムに上書きするため、確定済みの清算時刻 15 分足を最優先する。
+        if d_et >= now_et_date_str:
+            if d_et in settle_15m_map:
+                val15, ts15 = settle_15m_map[d_et]
+                return val15, datetime.datetime.fromtimestamp(ts15, JST).isoformat(), "settle_15m"
+            if d_et in latest_cash_15m_map:
+                val_lc, ts_lc, _ = latest_cash_15m_map[d_et]
+                return val_lc, datetime.datetime.fromtimestamp(ts_lc, JST).isoformat(), "early_close_15m"
+
         if d_et in daily_map:
-            val = resolve_settled_close(d_et, daily_map[d_et])
-            if d_et in settle_15m_map and abs(val - settle_15m_map[d_et][0]) <= 1e-6:
+            val, src = resolve_settled_close(d_et, daily_map[d_et])
+            if src == "settle_15m" and d_et in settle_15m_map:
                 ts_iso = datetime.datetime.fromtimestamp(settle_15m_map[d_et][1], JST).isoformat()
             else:
                 ts_iso = d_cutoff_et.astimezone(JST).isoformat()
-            return val, ts_iso
+            return val, ts_iso, src
+
         if d_et in settle_15m_map:
-            return settle_15m_map[d_et][0], datetime.datetime.fromtimestamp(settle_15m_map[d_et][1], JST).isoformat()
-        return None, None
+            return (
+                settle_15m_map[d_et][0],
+                datetime.datetime.fromtimestamp(settle_15m_map[d_et][1], JST).isoformat(),
+                "settle_15m",
+            )
+        if d_et in latest_cash_15m_map:
+            return (
+                latest_cash_15m_map[d_et][0],
+                datetime.datetime.fromtimestamp(latest_cash_15m_map[d_et][1], JST).isoformat(),
+                "early_close_15m",
+            )
+        return None, None, None
 
     # 1. 起点 (base): 株式と同じ米国取引日（align_base_date）または D0 より前の最終米国営業日の清算値
     expected_base_date = align_base_date if align_base_date else last_us_trading_day_before(d0_str)
-    base_settled_val, base_settled_asof = get_settled_price_for_date(expected_base_date)
+    base_settled_val, base_settled_asof, base_settled_src = get_settled_price_for_date(expected_base_date)
     before_d0 = [(d, c) for d, c in sorted_daily if d < d0_str]
     if base_settled_val is not None:
         base_date = expected_base_date
         base_val = base_settled_val
+        base_source = base_settled_src or "settlement"
     elif before_d0:
         base_date, base_raw = before_d0[-1]
-        base_val = resolve_settled_close(base_date, base_raw)
+        base_val, base_source = resolve_settled_close(base_date, base_raw)
     else:
         base_date, base_raw = (sorted_daily[-1] if sorted_daily else (d0_str, reg_price))
-        base_val = resolve_settled_close(base_date, base_raw)
+        base_val, base_source = resolve_settled_close(base_date, base_raw)
 
     # 2. 現在値 (cur): D1 の基準価額に反映される最後の米国市場セッション (target_us_date) を特定し、
-    #    そのセッションの清算時刻経過後は清算値で固定（日曜夜〜月曜朝や平日18:00 ET以降の新Globexセッションで上書きしない）
+    #    そのセッションの清算時刻経過後は清算値（当日未確定時は清算時刻 15 分足）で固定する
     target_us_date = last_us_trading_day_before(d1_str)
-    now_et = now_jst.astimezone(tz_et)
-    reg_dt_et = datetime.datetime.fromtimestamp(reg_time, tz_et)
+    cur_source = "settlement"
 
     if target_us_date <= base_date:
         cur_date = base_date
         cur_val = base_val
+        cur_source = "base_settlement"
         r_idx = 0.0
         if base_settled_asof:
             as_of_iso = base_settled_asof
@@ -1353,27 +1458,30 @@ def get_us_futures_change(
         if now_et >= target_cutoff_et:
             # D1 に反映される最終米国セッションは既に終了しているため、target_us_date の清算値で完全固定
             cur_date = target_us_date
-            settled_val, settled_asof = get_settled_price_for_date(target_us_date)
+            settled_val, settled_asof, settled_src = get_settled_price_for_date(target_us_date)
             if settled_val is not None and settled_asof is not None:
                 cur_val = settled_val
+                cur_source = settled_src or "settlement"
                 as_of_iso = settled_asof
             else:
                 settled_cands = sorted(
-                    d for d in (set(daily_map.keys()) | set(settle_15m_map.keys()))
+                    d for d in (set(daily_map.keys()) | set(settle_15m_map.keys()) | set(latest_cash_15m_map.keys()))
                     if base_date < d <= target_us_date
                 )
                 if settled_cands:
                     cur_date = settled_cands[-1]
-                    fb_val, fb_asof = get_settled_price_for_date(cur_date)
+                    fb_val, fb_asof, fb_src = get_settled_price_for_date(cur_date)
                     cur_val = fb_val if fb_val is not None else reg_price
+                    cur_source = fb_src if fb_val is not None else "live_fallback"
                     if fb_asof:
                         as_of_iso = fb_asof
                 else:
                     cur_val = reg_price
+                    cur_source = "live_fallback"
         else:
             # 最終米国セッション (target_us_date) の清算時刻前
             settled_dates = sorted(
-                d for d in (set(daily_map.keys()) | set(settle_15m_map.keys()))
+                d for d in (set(daily_map.keys()) | set(settle_15m_map.keys()) | set(latest_cash_15m_map.keys()))
                 if base_date < d <= target_us_date
                 and now_et >= datetime.datetime.strptime(d, "%Y-%m-%d").replace(
                     hour=settle_hour_et, minute=settle_min_et, second=0, tzinfo=tz_et
@@ -1393,25 +1501,31 @@ def get_us_futures_change(
             if can_use_live and (not settled_dates or reg_date_str > settled_dates[-1]):
                 cur_date = reg_date_str
                 cur_val = reg_price
+                cur_source = "live"
             elif settled_dates:
                 cur_date = settled_dates[-1]
-                s_val, s_asof = get_settled_price_for_date(cur_date)
+                s_val, s_asof, s_src = get_settled_price_for_date(cur_date)
                 cur_val = s_val if s_val is not None else reg_price
+                cur_source = s_src if s_val is not None else "live_fallback"
                 if s_asof:
                     as_of_iso = s_asof
             else:
                 cur_date = target_us_date
                 cur_val = reg_price
+                cur_source = "live"
 
         r_idx = (cur_val - base_val) / base_val if base_val else 0.0
 
     return {
         "symbol": display_symbol or actual_sym,
         "contractSymbol": actual_sym,
+        "contract": actual_sym,
         "base": round(base_val, 2),
         "baseDate": base_date,
+        "baseSource": base_source,
         "cur": round(cur_val, 2),
         "curDate": cur_date,
+        "curSource": cur_source,
         "rawChange": r_idx,
         "change": round(r_idx * 100.0, 2),
         "asOf": as_of_iso,
@@ -2318,6 +2432,7 @@ def run_build(
 
     # 2. 市場データの取得（Yahoo・MURC仲値・JPX/株探TOPIX・大証先物・MSCI公式指数）
     active_gold_sym = resolve_active_comex_gold_symbol(anchor_cache, now_jst)
+    active_nq_sym = resolve_active_cme_nq_symbol(anchor_cache, now_jst)
 
     required_symbols = {
         "^GSPC", "^NDX", "NQ=F", "^SOX", "^NYFANG",
@@ -2339,7 +2454,7 @@ def run_build(
         if f.get("goldEtfSymbol"):
             required_symbols.add(f["goldEtfSymbol"])
 
-    market_cache = build_market_cache(list(required_symbols), active_gold_sym)
+    market_cache = build_market_cache(list(required_symbols), active_gold_sym, active_nq_sym=active_nq_sym)
 
     distinct_d0_dates = set(nav_dates) | {rep_d0_str}
     ttm_map = update_murc_ttm_cache(anchor_cache, distinct_d0_dates, now_jst, rep_d1_str)
@@ -2363,7 +2478,8 @@ def run_build(
     sp500_m = get_overseas_index_change(market_cache, "^GSPC", rep_d0_str, d1_str=rep_d1_str)
     ndx_m = get_overseas_index_change(market_cache, "^NDX", rep_d0_str, d1_str=rep_d1_str)
     nqf_m = get_us_futures_change(
-        market_cache, "NQ=F", rep_d0_str, rep_d1_str, now_jst, settle_hour_et=16, settle_min_et=0
+        market_cache, active_nq_sym, rep_d0_str, rep_d1_str, now_jst,
+        settle_hour_et=16, settle_min_et=0, display_symbol="NQ=F",
     )
     n225_m = get_nikkei_index_change(market_cache, ose_futures, anchor_cache, rep_d0_str, rep_d1_str, now_jst)
     topix_m = get_topix_index_change(
@@ -2466,39 +2582,53 @@ def run_build(
                 elif model == "leveraged_hedged":
                     if sym == "NQ=F":
                         idx_info = get_us_futures_change(
-                            market_cache, "NQ=F", d0_str, d1_str, now_jst, settle_hour_et=16, settle_min_et=0
+                            market_cache, active_nq_sym, d0_str, d1_str, now_jst,
+                            settle_hour_et=16, settle_min_et=0, display_symbol="NQ=F",
                         )
                     else:
                         idx_info = get_overseas_index_change(market_cache, sym, d0_str, d1_str=d1_str)
                     r_idx = idx_info["rawChange"]
                     r_total = lev * r_idx
-                    breakdown = {
-                        "index": {
-                            "symbol": idx_info["symbol"],
-                            "base": idx_info["base"],
-                            "cur": idx_info["cur"],
-                            "change": idx_info["change"],
-                            "asOf": idx_info["asOf"],
-                        }
+                    idx_bd: Dict[str, Any] = {
+                        "symbol": idx_info["symbol"],
+                        "base": idx_info["base"],
+                        "cur": idx_info["cur"],
+                        "change": idx_info["change"],
+                        "asOf": idx_info["asOf"],
                     }
+                    if "baseSource" in idx_info:
+                        idx_bd["baseSource"] = idx_info["baseSource"]
+                    if "curSource" in idx_info:
+                        idx_bd["curSource"] = idx_info["curSource"]
+                    if "contract" in idx_info:
+                        idx_bd["contract"] = idx_info["contract"]
+                    breakdown = {"index": idx_bd}
 
                 elif model == "additive":
                     if sym == "NQ=F":
                         idx_info = get_us_futures_change(
-                            market_cache, "NQ=F", d0_str, d1_str, now_jst, settle_hour_et=16, settle_min_et=0
+                            market_cache, active_nq_sym, d0_str, d1_str, now_jst,
+                            settle_hour_et=16, settle_min_et=0, display_symbol="NQ=F",
                         )
                     else:
                         idx_info = get_overseas_index_change(market_cache, sym, d0_str, d1_str=d1_str)
                     r_idx = idx_info["rawChange"]
                     r_total = lev * r_idx + r_fx
+                    idx_bd_add: Dict[str, Any] = {
+                        "symbol": idx_info["symbol"],
+                        "base": idx_info["base"],
+                        "cur": idx_info["cur"],
+                        "change": idx_info["change"],
+                        "asOf": idx_info["asOf"],
+                    }
+                    if "baseSource" in idx_info:
+                        idx_bd_add["baseSource"] = idx_info["baseSource"]
+                    if "curSource" in idx_info:
+                        idx_bd_add["curSource"] = idx_info["curSource"]
+                    if "contract" in idx_info:
+                        idx_bd_add["contract"] = idx_info["contract"]
                     breakdown = {
-                        "index": {
-                            "symbol": idx_info["symbol"],
-                            "base": idx_info["base"],
-                            "cur": idx_info["cur"],
-                            "change": idx_info["change"],
-                            "asOf": idx_info["asOf"],
-                        },
+                        "index": idx_bd_add,
                         "fx": build_fx_breakdown(),
                     }
 
@@ -2586,8 +2716,11 @@ def run_build(
                         },
                         "gold": {
                             "symbol": gold_info["symbol"],
+                            "contract": gold_info.get("contract"),
                             "base": gold_info["base"],
+                            "baseSource": gold_info.get("baseSource"),
                             "cur": gold_info["cur"],
+                            "curSource": gold_info.get("curSource"),
                             "change": gold_info["change"],
                             "asOf": gold_info["asOf"],
                         },
