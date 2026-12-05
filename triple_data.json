@@ -1,0 +1,659 @@
+{
+  "updatedAt": "2026-12-06T06:51:37+09:00",
+  "generatedAt": "2026-12-06T06:51:37+09:00",
+  "updateIntervalSec": 1800,
+  "nextUpdateAt": "2026-12-06T07:21:37+09:00",
+  "ordersApiUrl": "https://script.google.com/macros/s/AKfycbwaZu4G_PhrOQItGpvqBTwjVer2KeV-1884-c5YUGpaZJV5eOkcBcYL77g9VxoyY6u32g/exec",
+  "fund": {
+    "id": "auam-triple-ndx",
+    "name": "auAMトリプル・NASDAQ100 為替ヘッジ無し",
+    "isinCd": "JP90C000T9H5",
+    "associFundCd": "AY31226A",
+    "navDate": "2026-12-04",
+    "navDateLabel": "12/4(金)",
+    "nav": 7522,
+    "launchpadDate": "2026-12-07",
+    "launchpadDateLabel": "12/7(月)",
+    "launchpadNav": 6916,
+    "launchpadDiff": -606,
+    "launchpadChangePct": -8.05,
+    "provisionalExecNav": 6926,
+    "provisionalVsD0Pct": -7.92,
+    "accuracy": {
+      "days": 20,
+      "maePt": 0.91,
+      "biasPt": 0.21,
+      "recordTime": "8:30",
+      "latest": {
+        "date": "2026-12-04",
+        "forecast": 7528,
+        "actual": 7522,
+        "errorYen": 6,
+        "errorPt": 0.08
+      }
+    },
+    "history": [
+      [
+        "2026-10-22",
+        9855
+      ],
+      [
+        "2026-10-23",
+        8908
+      ],
+      [
+        "2026-10-26",
+        8927
+      ],
+      [
+        "2026-10-27",
+        9245
+      ],
+      [
+        "2026-10-28",
+        9610
+      ],
+      [
+        "2026-10-29",
+        9783
+      ],
+      [
+        "2026-10-30",
+        9347
+      ],
+      [
+        "2026-11-02",
+        8378
+      ],
+      [
+        "2026-11-04",
+        8219
+      ],
+      [
+        "2026-11-05",
+        8423
+      ],
+      [
+        "2026-11-06",
+        6813
+      ],
+      [
+        "2026-11-09",
+        7110
+      ],
+      [
+        "2026-11-10",
+        7828
+      ],
+      [
+        "2026-11-11",
+        7720
+      ],
+      [
+        "2026-11-12",
+        8296
+      ],
+      [
+        "2026-11-13",
+        8231
+      ],
+      [
+        "2026-11-16",
+        7922
+      ],
+      [
+        "2026-11-17",
+        7258
+      ],
+      [
+        "2026-11-18",
+        7094
+      ],
+      [
+        "2026-11-19",
+        7176
+      ],
+      [
+        "2026-11-20",
+        6713
+      ],
+      [
+        "2026-11-24",
+        6804
+      ],
+      [
+        "2026-11-25",
+        6412
+      ],
+      [
+        "2026-11-26",
+        6273
+      ],
+      [
+        "2026-11-27",
+        6286
+      ],
+      [
+        "2026-11-30",
+        6778
+      ],
+      [
+        "2026-12-01",
+        7024
+      ],
+      [
+        "2026-12-02",
+        7448
+      ],
+      [
+        "2026-12-03",
+        7333
+      ],
+      [
+        "2026-12-04",
+        7522
+      ]
+    ],
+    "breakdown": {
+      "nqfBase": 27656.5,
+      "nqfSettled": 26924.5,
+      "nqfSettledChangePct": -2.65,
+      "fxBase": 160.94,
+      "fxLaunchpad": 160.76,
+      "fxLaunchpadChangePct": -0.11
+    }
+  },
+  "intradayLead": {
+    "nqfSettled": 26924.5,
+    "nqfLive": 26937.75,
+    "nqfLeadPct": 0.05,
+    "nqfTripleImpactPct": 0.15,
+    "nqfAsOf": "2026-12-05T06:59:59+09:00",
+    "fxBaseForNext": 160.76,
+    "fxLiveMid": 160.76,
+    "fxLeadPct": 0.0,
+    "fxLockedAtTtm": false,
+    "fxAsOf": "2026-12-05T06:59:45+09:00",
+    "totalLeadRaw": 0.0014763505357573959,
+    "totalLeadPct": 0.15
+  },
+  "schedule": {
+    "applicationDate": "2026-12-07",
+    "applicationDateLabel": "12/7(月)",
+    "cutoffAt": "2026-12-07T15:30:00+09:00",
+    "cutoffTimeStr": "15:30",
+    "minutesToCutoff": 1958,
+    "executionDate": "2026-12-08",
+    "executionDateLabel": "12/8(火)",
+    "nightsAfterCutoff": 1,
+    "nightsAfterCutoffDates": [
+      "2026-12-07"
+    ],
+    "unsettledUsNights": 1,
+    "unsettledUsNightDates": [
+      "2026-12-07"
+    ],
+    "jpHolidaysBetween": [],
+    "fomcDatesHit": [],
+    "windowState": "holiday_or_weekend",
+    "windowLabel": "休場日（次回営業日申込扱い）",
+    "isOrderDayToday": false
+  },
+  "schedule1500": {
+    "applicationDate": "2026-12-07",
+    "applicationDateLabel": "12/7(月)",
+    "cutoffAt": "2026-12-07T15:00:00+09:00",
+    "cutoffTimeStr": "15:00",
+    "minutesToCutoff": 1928,
+    "executionDate": "2026-12-08",
+    "executionDateLabel": "12/8(火)",
+    "nightsAfterCutoff": 1,
+    "nightsAfterCutoffDates": [
+      "2026-12-07"
+    ],
+    "unsettledUsNights": 1,
+    "unsettledUsNightDates": [
+      "2026-12-07"
+    ],
+    "jpHolidaysBetween": [],
+    "fomcDatesHit": [],
+    "windowState": "holiday_or_weekend",
+    "windowLabel": "休場日（次回営業日申込扱い）",
+    "isOrderDayToday": false
+  },
+  "signal": {
+    "score": 76,
+    "rank": "A",
+    "rankLabel": "押し目買い好機（分割買い推奨）",
+    "tone": "watch_buy",
+    "actionBadge": "12/7(月) 15:05まで待機",
+    "orderReadyNow": false,
+    "orderOkLevel": true,
+    "intradayBounceTrap": false,
+    "recommendedPct": 30,
+    "baseRecommendedPct": 30,
+    "capReasons": [],
+    "headline": "【買い増しリバランス圏（目標比率 64.5%）】発注は 12/7(月) 15:05 の最終通知後がベスト",
+    "detailAdvice": "下落により押し目スコアが 76点（ランクA）へ上昇し、動的目標比率は 64.5%（平常 50.0%）です。今すぐ入れても 12/7(月) 15:15 に入れても同じ 12/8(火) 約定になるため、12/7(月) 15:05 の最終通知を見てから発注してください。",
+    "reasons": [
+      "発射台（12/7(月)見込）: 7,522円 → 6,916円（-8.05% / 3日累積 -7.14%）",
+      "昼間の時間外リード: NQ=F +0.05% (×3=+0.15%) ＋ 為替 +0.00% ＝ 合計 +0.15%",
+      "NASDAQ100 テクニカル: 60日高値比 -13.82%（3倍換算 約-39.4%） / RSI(14) 45.3 / 25日線乖離 -1.14%",
+      "ボラティリティ & 日程: VIX 21.67（前日比 +3.21） / 12/7(月)申込 → 12/8(火)約定（米国市場 1晩分）"
+    ],
+    "axes": [
+      {
+        "id": "launchpad_dip",
+        "label": "① 発射台の押し目度（前夜・3日下落）",
+        "score": 25.1,
+        "maxScore": 30,
+        "minScore": 0,
+        "summary": "1日 -8.05% / 3日 -7.14%"
+      },
+      {
+        "id": "drawdown_depth",
+        "label": "② NASDAQ100 高値からの調整深さ",
+        "score": 23.9,
+        "maxScore": 25,
+        "minScore": 0,
+        "summary": "60日高値(31,224)比 -13.82%"
+      },
+      {
+        "id": "technical_oversold",
+        "label": "③ テクニカル売られすぎ度（RSI・25日線）",
+        "score": 11.6,
+        "maxScore": 20,
+        "minScore": 0,
+        "summary": "RSI(14)=45.3 / 25日線乖離 -1.14%"
+      },
+      {
+        "id": "intraday_lead",
+        "label": "④ 昼間の時間外リード（高値掴み回避）",
+        "score": 7.7,
+        "maxScore": 15,
+        "minScore": -20,
+        "summary": "時間外3倍+為替リード +0.15%"
+      },
+      {
+        "id": "vix_and_schedule",
+        "label": "⑤ VIX恐怖指数 & 日程リスク補正",
+        "score": 7.8,
+        "maxScore": 10,
+        "minScore": -15,
+        "summary": "VIX 21.7 / 約定まで米国 1晩"
+      }
+    ]
+  },
+  "technicals": {
+    "impliedNdx": 26908.84,
+    "ndxHigh60d": 31224.47,
+    "drawdownNdxPct": -13.82,
+    "drawdownTripleEquivPct": -39.4,
+    "rsi14": 45.3,
+    "sma25": 27217.98,
+    "sma25DevPct": -1.14,
+    "cum3dChangePct": -7.14,
+    "vix": 21.67,
+    "vixChange": 3.21
+  },
+  "rebalance": {
+    "config": {
+      "baseTargetPct": 50.0,
+      "mode": "dynamic",
+      "rebalanceBandPt": 4.0,
+      "minTradeYen": 3000
+    },
+    "activeMode": "dynamic",
+    "dynamicTargetWeightPct": 64.5,
+    "fixedTargetWeightPct": 50.0
+  },
+  "scenarios": [
+    {
+      "label": "さらに急落 (NQ -4% → 3倍 -12%)",
+      "nqMovePct": -4.0,
+      "tripleMovePct": -12.0,
+      "estimatedNav": 6095,
+      "vsFridayOrD0Pct": -18.97
+    },
+    {
+      "label": "続落 (NQ -2% → 3倍 -6%)",
+      "nqMovePct": -2.0,
+      "tripleMovePct": -6.0,
+      "estimatedNav": 6510,
+      "vsFridayOrD0Pct": -13.45
+    },
+    {
+      "label": "ここから横ばい (NQ ±0%)",
+      "nqMovePct": 0.0,
+      "tripleMovePct": 0.0,
+      "estimatedNav": 6926,
+      "vsFridayOrD0Pct": -7.92
+    },
+    {
+      "label": "半分程度反発 (NQ +2% → 3倍 +6%)",
+      "nqMovePct": 2.0,
+      "tripleMovePct": 6.0,
+      "estimatedNav": 7342,
+      "vsFridayOrD0Pct": -2.39
+    },
+    {
+      "label": "急反発 (NQ +4% → 3倍 +12%)",
+      "nqMovePct": 4.0,
+      "tripleMovePct": 12.0,
+      "estimatedNav": 7757,
+      "vsFridayOrD0Pct": 3.12
+    }
+  ],
+  "charts": {
+    "ndx60d": [
+      {
+        "date": "2026-09-11",
+        "close": 29368.44,
+        "sma25": 29472.57
+      },
+      {
+        "date": "2026-09-14",
+        "close": 29127.16,
+        "sma25": 29448.77
+      },
+      {
+        "date": "2026-09-15",
+        "close": 28937.84,
+        "sma25": 29421.41
+      },
+      {
+        "date": "2026-09-16",
+        "close": 28945.06,
+        "sma25": 29398.19
+      },
+      {
+        "date": "2026-09-17",
+        "close": 29446.98,
+        "sma25": 29386.37
+      },
+      {
+        "date": "2026-09-18",
+        "close": 29644.17,
+        "sma25": 29368.75
+      },
+      {
+        "date": "2026-09-21",
+        "close": 30482.35,
+        "sma25": 29386.2
+      },
+      {
+        "date": "2026-09-22",
+        "close": 30732.4,
+        "sma25": 29415.68
+      },
+      {
+        "date": "2026-09-23",
+        "close": 30470.29,
+        "sma25": 29454.86
+      },
+      {
+        "date": "2026-09-24",
+        "close": 30478.86,
+        "sma25": 29496.97
+      },
+      {
+        "date": "2026-09-25",
+        "close": 30608.13,
+        "sma25": 29552.77
+      },
+      {
+        "date": "2026-09-28",
+        "close": 30276.81,
+        "sma25": 29591.49
+      },
+      {
+        "date": "2026-09-29",
+        "close": 30339.33,
+        "sma25": 29644.13
+      },
+      {
+        "date": "2026-09-30",
+        "close": 30408.5,
+        "sma25": 29692.1
+      },
+      {
+        "date": "2026-10-01",
+        "close": 30501.56,
+        "sma25": 29743.18
+      },
+      {
+        "date": "2026-10-02",
+        "close": 30807.93,
+        "sma25": 29789.84
+      },
+      {
+        "date": "2026-10-05",
+        "close": 31076.44,
+        "sma25": 29855.56
+      },
+      {
+        "date": "2026-10-06",
+        "close": 31224.47,
+        "sma25": 29926.26
+      },
+      {
+        "date": "2026-10-07",
+        "close": 31160.08,
+        "sma25": 30009.57
+      },
+      {
+        "date": "2026-10-08",
+        "close": 30725.81,
+        "sma25": 30072.87
+      },
+      {
+        "date": "2026-10-09",
+        "close": 30883.15,
+        "sma25": 30128.91
+      },
+      {
+        "date": "2026-10-12",
+        "close": 30664.7,
+        "sma25": 30173.73
+      },
+      {
+        "date": "2026-10-13",
+        "close": 30569.48,
+        "sma25": 30216.2
+      },
+      {
+        "date": "2026-10-14",
+        "close": 29950.82,
+        "sma25": 30237.37
+      },
+      {
+        "date": "2026-10-15",
+        "close": 29935.6,
+        "sma25": 30270.65
+      },
+      {
+        "date": "2026-10-16",
+        "close": 29187.55,
+        "sma25": 30263.42
+      },
+      {
+        "date": "2026-10-19",
+        "close": 29529.35,
+        "sma25": 30279.51
+      },
+      {
+        "date": "2026-10-20",
+        "close": 29490.28,
+        "sma25": 30301.6
+      },
+      {
+        "date": "2026-10-21",
+        "close": 29822.52,
+        "sma25": 30336.7
+      },
+      {
+        "date": "2026-10-22",
+        "close": 28958.69,
+        "sma25": 30317.17
+      },
+      {
+        "date": "2026-10-23",
+        "close": 28957.53,
+        "sma25": 30289.71
+      },
+      {
+        "date": "2026-10-26",
+        "close": 29273.4,
+        "sma25": 30241.35
+      },
+      {
+        "date": "2026-10-27",
+        "close": 29651.44,
+        "sma25": 30198.11
+      },
+      {
+        "date": "2026-10-28",
+        "close": 29813.16,
+        "sma25": 30171.82
+      },
+      {
+        "date": "2026-10-29",
+        "close": 29402.51,
+        "sma25": 30128.77
+      },
+      {
+        "date": "2026-10-30",
+        "close": 28384.85,
+        "sma25": 30039.84
+      },
+      {
+        "date": "2026-11-02",
+        "close": 27989.82,
+        "sma25": 29948.36
+      },
+      {
+        "date": "2026-11-03",
+        "close": 28180.26,
+        "sma25": 29862.0
+      },
+      {
+        "date": "2026-11-04",
+        "close": 28437.17,
+        "sma25": 29783.14
+      },
+      {
+        "date": "2026-11-05",
+        "close": 26629.81,
+        "sma25": 29628.27
+      },
+      {
+        "date": "2026-11-06",
+        "close": 26989.99,
+        "sma25": 29475.56
+      },
+      {
+        "date": "2026-11-09",
+        "close": 27907.63,
+        "sma25": 29348.8
+      },
+      {
+        "date": "2026-11-10",
+        "close": 27740.79,
+        "sma25": 29209.46
+      },
+      {
+        "date": "2026-11-11",
+        "close": 28374.25,
+        "sma25": 29098.02
+      },
+      {
+        "date": "2026-11-12",
+        "close": 28289.19,
+        "sma25": 29000.56
+      },
+      {
+        "date": "2026-11-13",
+        "close": 27943.74,
+        "sma25": 28882.98
+      },
+      {
+        "date": "2026-11-16",
+        "close": 27197.15,
+        "sma25": 28744.28
+      },
+      {
+        "date": "2026-11-17",
+        "close": 27001.78,
+        "sma25": 28601.57
+      },
+      {
+        "date": "2026-11-18",
+        "close": 27116.26,
+        "sma25": 28488.19
+      },
+      {
+        "date": "2026-11-19",
+        "close": 26517.05,
+        "sma25": 28351.45
+      },
+      {
+        "date": "2026-11-20",
+        "close": 25028.98,
+        "sma25": 28185.1
+      },
+      {
+        "date": "2026-11-23",
+        "close": 26746.1,
+        "sma25": 28073.77
+      },
+      {
+        "date": "2026-11-24",
+        "close": 26214.17,
+        "sma25": 27942.73
+      },
+      {
+        "date": "2026-11-25",
+        "close": 26046.9,
+        "sma25": 27791.7
+      },
+      {
+        "date": "2026-11-27",
+        "close": 26726.39,
+        "sma25": 27702.41
+      },
+      {
+        "date": "2026-11-30",
+        "close": 27065.43,
+        "sma25": 27626.73
+      },
+      {
+        "date": "2026-12-01",
+        "close": 27523.77,
+        "sma25": 27556.74
+      },
+      {
+        "date": "2026-12-02",
+        "close": 27367.56,
+        "sma25": 27465.39
+      },
+      {
+        "date": "2026-12-03",
+        "close": 27610.99,
+        "sma25": 27377.3
+      },
+      {
+        "date": "2026-12-04",
+        "close": 26895.39,
+        "sma25": 27277.02
+      }
+    ]
+  },
+  "notificationStatus": {
+    "webhookConfigured": true,
+    "lastMorningDate": "2026-12-01",
+    "lastFinalDate": "2026-11-30",
+    "lastOpportunityAlertDate": "2026-11-25",
+    "lastSentAt": "2026-12-01T10:15:59+09:00",
+    "lastSentKind": "morning_landing"
+  }
+}
