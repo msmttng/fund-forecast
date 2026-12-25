@@ -38,9 +38,14 @@ _LAST_HTTP_TS: float = 0.0
 _RUN_HTTP_CACHE: Dict[str, requests.Response] = {}
 
 
+# 基準日の日足が欠落していた海外シンボル（1回の更新ごとに初期化）
+OVERSEAS_DATA_GAPS: Set[str] = set()
+
+
 def reset_http_run_cache() -> None:
-    """1回の更新実行ごとにURL重複取得キャッシュを初期化する。"""
+    """1回の更新実行ごとにURL重複取得キャッシュとデータ欠落記録を初期化する。"""
     _RUN_HTTP_CACHE.clear()
+    OVERSEAS_DATA_GAPS.clear()
 
 
 def http_get(
@@ -1230,12 +1235,41 @@ def get_overseas_index_change(
     reg_time = int(meta.get("regularMarketTime", int(time.time())))
     as_of_iso = datetime.datetime.fromtimestamp(reg_time, JST).isoformat()
 
-    ts_list = daily.get("timestamp", [])
-    cl_list = daily["indicators"]["quote"][0]["close"]
-    dedup: Dict[str, float] = {}
-    for t, c in zip(ts_list, cl_list):
-        if c is not None:
-            dedup[get_bar_local_date(int(t), tz_name, gmtoffset)] = float(c)
+    def _collect_bars(chart: Dict[str, Any]) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        ts_l = chart.get("timestamp", []) or []
+        cl_l = chart.get("indicators", {}).get("quote", [{}])[0].get("close", []) or []
+        for t, c in zip(ts_l, cl_l):
+            if c is not None:
+                out[get_bar_local_date(int(t), tz_name, gmtoffset)] = float(c)
+        return out
+
+    dedup = _collect_bars(daily)
+
+    # 基準日（D0 に反映される米国の最終取引日）の日足が Yahoo の一時的な欠落で抜けていると、
+    # 1営業日前の終値を基準にして2日分の値動きを足してしまう（2026-12-24 朝に発生）。
+    # 欠落していたら取得期間を変えて取り直し、それでも無ければデータ欠落として記録する。
+    if tz_name == "America/New_York":
+        expected_base = last_us_trading_day_before(d0_str)
+        if expected_base not in dedup and any(d < expected_base for d in dedup):
+            try:
+                retry_chart = fetch_yahoo_chart(
+                    symbol, range_str="1mo", interval="1d", events=bool(daily.get("events"))
+                )
+                retry_bars = _collect_bars(retry_chart)
+                if expected_base in retry_bars:
+                    dedup.update(retry_bars)
+                    if adjust_div and retry_chart.get("events"):
+                        daily = dict(daily)
+                        daily["events"] = retry_chart["events"]
+            except Exception as e:
+                print(f"[WARN] Retry daily chart failed for {symbol}: {e}", file=sys.stderr)
+            if expected_base not in dedup:
+                print(
+                    f"[WARN] {symbol}: 基準日 {expected_base} の日足が欠落しています（予想は保留）",
+                    file=sys.stderr,
+                )
+                OVERSEAS_DATA_GAPS.add(symbol)
     bars = sorted(dedup.items())
 
     before_d0 = [(d, c) for d, c in bars if d < d0_str]
@@ -2779,6 +2813,12 @@ def run_build(
 
                 else:
                     raise ValueError(f"Unknown model: {model}")
+
+                gap_syms = {f.get("symbol"), f.get("goldEtfSymbol")} & OVERSEAS_DATA_GAPS
+                if gap_syms:
+                    raise RuntimeError(
+                        f"基準日の終値データが欠落しているため予想を保留しました（{', '.join(sorted(gap_syms))}）"
+                    )
 
                 forecast_nav = int(round(nav0 * (1.0 + r_total)))
                 fund_entry: Dict[str, Any] = {
